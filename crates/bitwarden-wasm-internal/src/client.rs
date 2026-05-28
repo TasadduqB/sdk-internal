@@ -117,6 +117,11 @@ impl PasswordManagerClient {
     pub fn sends(&self) -> SendClient {
         self.0.sends()
     }
+
+    /// Whether the client is in Gov Mode.
+    pub fn gov_mode(&self) -> bool {
+        self.0.0.gov_mode()
+    }
 }
 
 #[bitwarden_error(basic)]
