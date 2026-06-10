@@ -35,7 +35,7 @@ pub use platform::{
     AcquiredCookie, BootstrapConfig, ServerCommunicationConfig, ServerCommunicationConfigClient,
     ServerCommunicationConfigRepository, SsoCookieVendorConfig,
 };
-use tool::{ExporterClient, GeneratorClients, SendClient, SshClient};
+use tool::{ExporterClient, GeneratorClients, ImportsClient, SendClient, SshClient};
 use vault::VaultClient;
 
 #[allow(missing_docs)]
@@ -110,6 +110,11 @@ impl Client {
     /// SSH operations
     pub fn ssh(&self) -> SshClient {
         SshClient()
+    }
+
+    /// Third-party importer operations
+    pub fn imports(&self) -> ImportsClient {
+        ImportsClient()
     }
 
     /// Auth operations

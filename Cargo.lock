@@ -845,6 +845,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "bitwarden-importers"
+version = "3.0.0"
+dependencies = [
+ "aes 0.9.1",
+ "aes-gcm 0.11.0-rc.4",
+ "bitwarden-crypto",
+ "bitwarden-encoding",
+ "bitwarden-error",
+ "cbc",
+ "p256 0.14.0-rc.9",
+ "rand 0.10.1",
+ "rsa",
+ "serde",
+ "sha2 0.11.0",
+ "subtle",
+ "thiserror 1.0.69",
+ "tsify",
+ "uniffi",
+ "wasm-bindgen",
+ "zeroize",
+]
+
+[[package]]
 name = "bitwarden-ipc"
 version = "3.0.0"
 dependencies = [
@@ -1200,6 +1223,7 @@ dependencies = [
  "bitwarden-exporters",
  "bitwarden-fido",
  "bitwarden-generators",
+ "bitwarden-importers",
  "bitwarden-organizations",
  "bitwarden-pm",
  "bitwarden-policies",
@@ -1344,6 +1368,7 @@ dependencies = [
  "bitwarden-core",
  "bitwarden-crypto",
  "bitwarden-error",
+ "bitwarden-importers",
  "bitwarden-ipc",
  "bitwarden-logging",
  "bitwarden-organization-crypto",
@@ -2576,6 +2601,7 @@ dependencies = [
  "crypto-bigint 0.7.3",
  "crypto-common 0.2.2",
  "digest 0.11.3",
+ "hkdf",
  "hybrid-array",
  "pkcs8 0.11.0",
  "rand_core 0.10.1",

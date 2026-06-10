@@ -7,6 +7,9 @@ use bitwarden_vault::{Cipher, Folder};
 
 use crate::error::Result;
 
+mod imports;
+pub use imports::ImportsClient;
+
 mod sends;
 pub use sends::SendClient;
 

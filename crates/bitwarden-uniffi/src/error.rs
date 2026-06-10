@@ -99,6 +99,9 @@ pub enum BitwardenError {
     SshImport(#[from] bitwarden_ssh::error::SshKeyImportError),
 
     #[error(transparent)]
+    KeeperCrypto(#[from] bitwarden_importers::KeeperCryptoError),
+
+    #[error(transparent)]
     AcquireCookie(#[from] bitwarden_server_communication_config::AcquireCookieError),
 
     #[error("Callback invocation failed")]
