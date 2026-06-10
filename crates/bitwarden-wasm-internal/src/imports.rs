@@ -33,14 +33,13 @@ pub fn keeper_decrypt_aes_v1(data: Vec<u8>, key: Vec<u8>) -> Result<Vec<u8>, Kee
     crypto::decrypt_aes_v1(&data, &keeper_key(&key)?)
 }
 
-/// Encrypt a Keeper "aes-v2" packet (AES-256-GCM, 12-byte nonce prepended, tag appended).
+/// Encrypt a Keeper "aes-v2" packet (AES-256-GCM, random 12-byte nonce prepended, tag appended).
+///
+/// The nonce is always generated internally — AES-GCM nonce reuse under the same key is
+/// catastrophic, so callers cannot supply one.
 #[wasm_bindgen]
-pub fn keeper_encrypt_aes_v2(
-    data: Vec<u8>,
-    key: Vec<u8>,
-    nonce: Option<Vec<u8>>,
-) -> Result<Vec<u8>, KeeperCryptoError> {
-    crypto::encrypt_aes_v2(&data, &keeper_key(&key)?, nonce.as_deref())
+pub fn keeper_encrypt_aes_v2(data: Vec<u8>, key: Vec<u8>) -> Result<Vec<u8>, KeeperCryptoError> {
+    crypto::encrypt_aes_v2(&data, &keeper_key(&key)?)
 }
 
 /// Decrypt a Keeper "aes-v2" packet (AES-256-GCM).

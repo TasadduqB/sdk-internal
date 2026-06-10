@@ -20,6 +20,8 @@ pub enum KeeperCryptoError {
     MissingPrivateKey,
     #[error("Unsupported key type")]
     UnsupportedKeyType,
+    #[error("Invalid nonce")]
+    InvalidNonce,
     #[error("Invalid base64url encoding")]
     InvalidEncoding,
 }

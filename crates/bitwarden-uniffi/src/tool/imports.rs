@@ -13,7 +13,7 @@ pub struct ImportsClient();
 #[uniffi::export]
 impl ImportsClient {
     /// Generate `length` cryptographically secure random bytes.
-    pub fn keeper_get_random_bytes(&self, length: u64) -> Vec<u8> {
+    pub fn keeper_get_random_bytes(&self, length: u32) -> Vec<u8> {
         crypto::get_random_bytes(length as usize)
     }
 
@@ -30,17 +30,15 @@ impl ImportsClient {
         )?)
     }
 
-    /// Encrypt a Keeper "aes-v2" packet (AES-256-GCM, 12-byte nonce prepended, tag appended).
-    pub fn keeper_encrypt_aes_v2(
-        &self,
-        data: Vec<u8>,
-        key: Vec<u8>,
-        nonce: Option<Vec<u8>>,
-    ) -> Result<Vec<u8>> {
+    /// Encrypt a Keeper "aes-v2" packet (AES-256-GCM, random 12-byte nonce prepended, tag
+    /// appended).
+    ///
+    /// The nonce is always generated internally — AES-GCM nonce reuse under the same key is
+    /// catastrophic, so callers cannot supply one.
+    pub fn keeper_encrypt_aes_v2(&self, data: Vec<u8>, key: Vec<u8>) -> Result<Vec<u8>> {
         Ok(crypto::encrypt_aes_v2(
             &data,
             &KeeperKey::from_slice(&key)?,
-            nonce.as_deref(),
         )?)
     }
 

@@ -48,12 +48,14 @@ use rsa::{
 };
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::KeeperCryptoError;
 
 /// AES-GCM nonce size in bytes (Keeper "aes-v2").
 const AES_GCM_NONCE_SIZE: usize = 12;
+/// AES-GCM authentication tag size in bytes.
+const AES_GCM_TAG_SIZE: usize = 16;
 /// AES block / CBC IV size in bytes.
 const AES_BLOCK_SIZE: usize = 16;
 /// Symmetric key size in bytes (AES-256).
@@ -176,39 +178,41 @@ pub fn decrypt_aes_v1(data: &[u8], key: &KeeperKey) -> Result<Vec<u8>, KeeperCry
     Ok(buffer)
 }
 
-/// Encrypt a Keeper "aes-v2" packet: AES-256-GCM with the 12-byte nonce prepended and the 16-byte
-/// tag appended (`Nonce | Ciphertext | Tag`).
+/// Encrypt a Keeper "aes-v2" packet: AES-256-GCM with a **freshly generated random** 12-byte nonce
+/// prepended and the 16-byte tag appended (`Nonce | Ciphertext | Tag`).
 ///
-/// If `nonce` is `None` a random nonce is generated. When provided it must be exactly 12 bytes.
+/// The nonce is always generated internally. AES-GCM nonce reuse under the same key is a
+/// catastrophic failure, so the public API deliberately does not let callers supply one.
+pub fn encrypt_aes_v2(data: &[u8], key: &KeeperKey) -> Result<Vec<u8>, KeeperCryptoError> {
+    encrypt_aes_v2_with_nonce(data, key, &get_random_bytes(AES_GCM_NONCE_SIZE))
+}
+
+/// Internal AES-256-GCM encryption with an explicit nonce.
 ///
-/// WARNING: never reuse a nonce with the same key — for AES-GCM this is a catastrophic failure.
-pub fn encrypt_aes_v2(
+/// Kept private: a caller-controlled nonce is dangerous (reuse under the same key breaks AES-GCM
+/// catastrophically). Used only for the random-nonce public wrapper and for deterministic tests.
+fn encrypt_aes_v2_with_nonce(
     data: &[u8],
     key: &KeeperKey,
-    nonce: Option<&[u8]>,
+    nonce: &[u8],
 ) -> Result<Vec<u8>, KeeperCryptoError> {
     let cipher =
         Aes256Gcm::new_from_slice(key.as_bytes()).map_err(|_| KeeperCryptoError::InvalidKey)?;
-
-    let nonce_bytes = match nonce {
-        Some(nonce) => nonce.to_vec(),
-        None => get_random_bytes(AES_GCM_NONCE_SIZE),
-    };
-    let nonce_array = aes_gcm::aead::Nonce::<Aes256Gcm>::try_from(nonce_bytes.as_slice())
-        .map_err(|_| KeeperCryptoError::InvalidKey)?;
+    let nonce_array = aes_gcm::aead::Nonce::<Aes256Gcm>::try_from(nonce)
+        .map_err(|_| KeeperCryptoError::InvalidNonce)?;
 
     let ciphertext = cipher
         .encrypt(&nonce_array, data)
         .map_err(|_| KeeperCryptoError::Encryption)?;
 
-    let mut out = nonce_bytes;
+    let mut out = nonce.to_vec();
     out.extend_from_slice(&ciphertext);
     Ok(out)
 }
 
 /// Decrypt a Keeper "aes-v2" packet (`Nonce | Ciphertext | Tag`, AES-256-GCM).
 pub fn decrypt_aes_v2(data: &[u8], key: &KeeperKey) -> Result<Vec<u8>, KeeperCryptoError> {
-    if data.len() < AES_GCM_NONCE_SIZE {
+    if data.len() < AES_GCM_NONCE_SIZE + AES_GCM_TAG_SIZE {
         return Err(KeeperCryptoError::Decryption);
     }
     let (nonce, ciphertext) = data.split_at(AES_GCM_NONCE_SIZE);
@@ -216,7 +220,7 @@ pub fn decrypt_aes_v2(data: &[u8], key: &KeeperKey) -> Result<Vec<u8>, KeeperCry
     let cipher =
         Aes256Gcm::new_from_slice(key.as_bytes()).map_err(|_| KeeperCryptoError::InvalidKey)?;
     let nonce_array = aes_gcm::aead::Nonce::<Aes256Gcm>::try_from(nonce)
-        .map_err(|_| KeeperCryptoError::Decryption)?;
+        .map_err(|_| KeeperCryptoError::InvalidNonce)?;
 
     cipher
         .decrypt(&nonce_array, ciphertext)
@@ -282,7 +286,8 @@ pub fn unload_ec_public_key(public_key: &PublicKey) -> Vec<u8> {
 
 /// Load a P-256 public key from SEC1 uncompressed bytes.
 pub fn load_ec_public_key(public_key_bytes: &[u8]) -> Result<PublicKey, KeeperCryptoError> {
-    if public_key_bytes.len() < EC_PUBLIC_KEY_SIZE || public_key_bytes[0] != 0x04 {
+    // SEC1 uncompressed P-256 is exactly 65 bytes (`0x04` prefix + 32-byte X + 32-byte Y).
+    if public_key_bytes.len() != EC_PUBLIC_KEY_SIZE || public_key_bytes[0] != 0x04 {
         return Err(KeeperCryptoError::InvalidPublicKey);
     }
     PublicKey::from_sec1_bytes(public_key_bytes).map_err(|_| KeeperCryptoError::InvalidPublicKey)
@@ -314,7 +319,7 @@ pub fn encrypt_ec(data: &[u8], public_key_bytes: &[u8]) -> Result<Vec<u8>, Keepe
     let ephemeral = SecretKey::generate_from_rng(&mut rand::rng());
 
     let encryption_key = derive_ecdh_key(&public_key, &ephemeral);
-    let encrypted = encrypt_aes_v2(data, &encryption_key, None)?;
+    let encrypted = encrypt_aes_v2(data, &encryption_key)?;
 
     let mut out = unload_ec_public_key(&ephemeral.public_key());
     out.extend_from_slice(&encrypted);
@@ -323,7 +328,8 @@ pub fn encrypt_ec(data: &[u8], public_key_bytes: &[u8]) -> Result<Vec<u8>, Keepe
 
 /// Decrypt a Keeper ECC packet (`EphemeralPublicKey | aes-v2 packet`) with a P-256 private key.
 pub fn decrypt_ec(data: &[u8], private_key_bytes: &[u8]) -> Result<Vec<u8>, KeeperCryptoError> {
-    if data.len() < EC_PUBLIC_KEY_SIZE {
+    // Ephemeral public key (65) + aes-v2 packet (nonce 12 + at least a 16-byte tag).
+    if data.len() < EC_PUBLIC_KEY_SIZE + AES_GCM_NONCE_SIZE + AES_GCM_TAG_SIZE {
         return Err(KeeperCryptoError::Decryption);
     }
     let (ephemeral_public_bytes, encrypted) = data.split_at(EC_PUBLIC_KEY_SIZE);
@@ -417,25 +423,31 @@ pub fn decrypt_keeper_key(
     rsa_private_key: Option<&[u8]>,
     ec_private_key: Option<&[u8]>,
 ) -> Result<KeeperKey, KeeperCryptoError> {
-    match key_type {
+    // The unwrapped key lands in a heap `Vec` before being copied into the (zeroizing) `KeeperKey`.
+    // Wrap it in `Zeroizing` so that intermediate buffer is wiped on drop rather than left in
+    // memory.
+    let unwrapped: Zeroizing<Vec<u8>> = match key_type {
         RecordKeyType::EncryptedByDataKey => {
-            KeeperKey::from_slice(&decrypt_aes_v1(encrypted_key, data_key)?)
+            Zeroizing::new(decrypt_aes_v1(encrypted_key, data_key)?)
         }
         RecordKeyType::EncryptedByPublicKey => {
             let private_key = rsa_private_key.ok_or(KeeperCryptoError::MissingPrivateKey)?;
-            KeeperKey::from_slice(&decrypt_rsa(encrypted_key, private_key)?)
+            Zeroizing::new(decrypt_rsa(encrypted_key, private_key)?)
         }
         RecordKeyType::EncryptedByDataKeyGcm => {
-            KeeperKey::from_slice(&decrypt_aes_v2(encrypted_key, data_key)?)
+            Zeroizing::new(decrypt_aes_v2(encrypted_key, data_key)?)
         }
         RecordKeyType::EncryptedByPublicKeyEcc => {
             let private_key = ec_private_key.ok_or(KeeperCryptoError::MissingPrivateKey)?;
-            KeeperKey::from_slice(&decrypt_ec(encrypted_key, private_key)?)
+            Zeroizing::new(decrypt_ec(encrypted_key, private_key)?)
         }
         RecordKeyType::NoKey
         | RecordKeyType::EncryptedByRootKeyCbc
-        | RecordKeyType::EncryptedByRootKeyGcm => Err(KeeperCryptoError::UnsupportedKeyType),
-    }
+        | RecordKeyType::EncryptedByRootKeyGcm => {
+            return Err(KeeperCryptoError::UnsupportedKeyType);
+        }
+    };
+    KeeperKey::from_slice(&unwrapped)
 }
 
 /// Encode bytes as unpadded URL-safe base64.
@@ -498,9 +510,12 @@ mod tests {
         let key = test_key();
         let plaintext = b"keeper aes-v2 secret value";
 
-        let packet = encrypt_aes_v2(plaintext, &key, None).unwrap();
+        let packet = encrypt_aes_v2(plaintext, &key).unwrap();
         // Nonce (12) is prepended and a 16-byte tag appended.
-        assert_eq!(packet.len(), AES_GCM_NONCE_SIZE + plaintext.len() + 16);
+        assert_eq!(
+            packet.len(),
+            AES_GCM_NONCE_SIZE + plaintext.len() + AES_GCM_TAG_SIZE
+        );
         assert_eq!(decrypt_aes_v2(&packet, &key).unwrap(), plaintext);
     }
 
@@ -508,14 +523,14 @@ mod tests {
     fn aes_v2_with_explicit_nonce_is_prepended() {
         let key = test_key();
         let nonce = [0x07u8; AES_GCM_NONCE_SIZE];
-        let packet = encrypt_aes_v2(b"data", &key, Some(&nonce)).unwrap();
+        let packet = encrypt_aes_v2_with_nonce(b"data", &key, &nonce).unwrap();
         assert_eq!(&packet[..AES_GCM_NONCE_SIZE], &nonce);
         assert_eq!(decrypt_aes_v2(&packet, &key).unwrap(), b"data");
     }
 
     #[test]
     fn aes_v2_wrong_key_fails() {
-        let packet = encrypt_aes_v2(b"data", &test_key(), None).unwrap();
+        let packet = encrypt_aes_v2(b"data", &test_key()).unwrap();
         let other = KeeperKey::from_slice(&[0x99; KEEPER_KEY_SIZE]).unwrap();
         assert_eq!(
             decrypt_aes_v2(&packet, &other),
@@ -558,13 +573,19 @@ mod tests {
 
     #[test]
     fn ec_invalid_public_key_is_rejected() {
-        // Wrong leading byte (compressed-point prefix) and too short.
+        // Wrong leading byte (compressed-point prefix).
         assert_eq!(
             load_ec_public_key(&[0x02; EC_PUBLIC_KEY_SIZE]).err(),
             Some(KeeperCryptoError::InvalidPublicKey)
         );
+        // Too short.
         assert_eq!(
             load_ec_public_key(&[0x04; 10]).err(),
+            Some(KeeperCryptoError::InvalidPublicKey)
+        );
+        // Too long (uses the exact-length `!=` guard, not the prefix or `from_sec1_bytes`).
+        assert_eq!(
+            load_ec_public_key(&[0x04; EC_PUBLIC_KEY_SIZE + 1]).err(),
             Some(KeeperCryptoError::InvalidPublicKey)
         );
     }
@@ -703,7 +724,7 @@ mod tests {
     fn decrypt_keeper_key_by_data_key_gcm() {
         let data_key = test_key();
         let record_key = [0x88u8; KEEPER_KEY_SIZE];
-        let wrapped = encrypt_aes_v2(&record_key, &data_key, None).unwrap();
+        let wrapped = encrypt_aes_v2(&record_key, &data_key).unwrap();
 
         let result = decrypt_keeper_key(
             &wrapped,
@@ -737,6 +758,18 @@ mod tests {
     #[test]
     fn decrypt_keeper_key_errors() {
         let data_key = test_key();
+        // Missing RSA private key.
+        assert_eq!(
+            decrypt_keeper_key(
+                &[0; 256],
+                RecordKeyType::EncryptedByPublicKey,
+                &data_key,
+                None,
+                None
+            )
+            .err(),
+            Some(KeeperCryptoError::MissingPrivateKey)
+        );
         // Missing EC private key.
         assert_eq!(
             decrypt_keeper_key(
